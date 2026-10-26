@@ -1,0 +1,4 @@
+project_id = "task-tracker"
+
+[functions.recover-account]
+verify_jwt = false
