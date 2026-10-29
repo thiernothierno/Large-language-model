@@ -1,0 +1,392 @@
+# Task Tracker — Interview Defense Guide
+
+Use this as a study guide, not a script to memorize. Be ready to explain the
+choices in your own words and to open the relevant code when asked. Be precise
+about what is implemented versus what you would improve.
+
+## 1. The short project pitch
+
+> Task Tracker is a responsive task-planning app built with React and Vite. A
+> user can create an account, schedule tasks, see unfinished work by date,
+> track completion, and edit or delete tasks. Supabase provides authentication
+> and Postgres storage, with row-level security enforcing that each person can
+> access only their own task rows. I also built an optional account-recovery
+> flow using verified secondary email, Supabase Edge Functions, and Resend.
+
+In one sentence: it combines a polished client-side planner with persistent,
+per-user cloud data and a server-side recovery flow.
+
+## 2. What problem it solves
+
+The app helps one person organize work by date and time, then return to that
+schedule on another session or device. It supports the main task lifecycle:
+
+1. Sign up or sign in.
+2. Create a task with a date, start time, end time, and description.
+3. See tasks in chronological order and filter the schedule.
+4. Mark work complete or reopen it.
+5. Edit or delete a task.
+6. Recover access through the login email or, if configured, a verified
+   secondary recovery email.
+
+The target is an individual user with a private schedule, not a team or shared
+calendar. Overlapping tasks are warnings rather than blockers because a user
+may intentionally plan overlapping activities.
+
+## 3. Architecture and technology
+
+- **React 19** renders the UI. `App.jsx` owns authentication state, task data,
+  database operations, and the connection between screens.
+- **Vite** provides the development server and builds the static frontend into
+  `dist/`.
+- **React Router** handles `/`, `/schedule`, `/schedule/:taskId`, and the
+  password-reset route behavior.
+- **Supabase Auth** manages accounts and sessions. The app does not store
+  passwords.
+- **Supabase Postgres** stores task and profile data. SQL migration code
+  defines the tables, constraints, indexes, trigger, and row-level security
+  (RLS) policies.
+- **Supabase Edge Functions** run trusted recovery operations outside the
+  browser.
+- **Resend** delivers the app's recovery verification and account-recovery
+  emails.
+- **MUI icons** are used for the add-task icon; the main layout and styling
+  are application CSS.
+
+Data flow:
+
+```text
+React screen -> App handler -> Supabase client -> Postgres (RLS)
+                                      |
+                                      +-> Auth session
+
+Browser -> Supabase Edge Function -> privileged server-side operation
+                                  -> Resend email
+```
+
+The frontend calls Supabase directly for ordinary task CRUD. That is
+appropriate here because authorization is enforced in the database, not
+trusted to the client. Privileged recovery work is done in Edge Functions
+because the service-role key must never be exposed in browser code.
+
+## 4. Main code areas to know
+
+- `src/App.jsx`
+  - Restores and observes the Supabase auth session.
+  - Loads a user's tasks, maps database fields to the component model, and
+    exposes add/update/delete/import handlers.
+  - Clears task state when the auth identity changes.
+  - Chooses whether to render auth, account, password-recovery, loading, or
+    task routes.
+- `src/components/Home.jsx`
+  - Sorts tasks and implements All, Today, Upcoming, and Completed views.
+  - Displays responsive desktop/mobile task lists, completion controls,
+    edit/delete actions, and status feedback.
+- `src/components/ScheduleTask.jsx`
+  - Provides create/edit forms, client-side input validation, and overlap
+    warnings.
+  - Uses `/schedule/:taskId` to identify the task being edited.
+- `src/components/AuthScreen.jsx`
+  - Implements sign-up, sign-in, password reset, account settings, recovery
+    email verification, and forgotten-login-email recovery.
+- `src/lib/supabase.js`
+  - Creates the browser Supabase client from public Vite environment
+    variables and displays a configuration error when they are absent.
+- `supabase/migrations/20261026120000_user_tasks_and_recovery.sql`
+  - Defines the Postgres schema, constraints, indexes, RLS, recovery RPCs,
+    and profile-creation trigger.
+- `supabase/functions/manage-recovery-email/index.ts`
+  - Authenticated flow to send and verify secondary-email codes.
+- `supabase/functions/recover-account/index.ts`
+  - Public request flow that looks up a verified recovery address and, when
+    appropriate, emails a password-recovery link.
+
+## 5. Important implementation decisions
+
+### Client state and persistence
+
+React state provides the current screen's working copy of the tasks. Successful
+database mutations update that state, so the interface reflects the saved
+result without requiring a full page reload. The database remains the
+authoritative persistent store.
+
+On startup, the app restores the Supabase session before showing account
+content, then fetches that user's tasks. The fetch is scoped to the signed-in
+identity by RLS. The code also clears cached tasks on relevant auth events and
+uses an active flag in effects so a late response does not update an unmounted
+or obsolete screen.
+
+Legacy tasks are a separate compatibility path: the app checks the old
+`task-tracker-tasks` localStorage key after the authenticated task load and
+offers an explicit import. It removes the old browser copy only after the
+database confirms the import. This avoids silently moving browser-local data
+into whichever account happens to sign in.
+
+### Database model
+
+- `tasks` has a UUID primary key, owner `user_id`, date, start/end times,
+  non-empty description, completion flag, and creation timestamp.
+- `profiles` is keyed by the Supabase auth user and stores an optional
+  verified recovery email.
+- `recovery_email_challenges` stores a code hash, expiry, resend time, and
+  attempt count for a user's pending verification.
+- `account_recovery_requests` stores a keyed email hash and timestamp for
+  recovery request cooldowns.
+
+The schema adds database-level checks that a task description is not blank
+and the end time is after the start time. These are important because
+client-side validation alone can be bypassed.
+
+The `(user_id, date, start_time)` task index supports the app's common
+per-user, date-ordered task access pattern. The verified recovery-email
+partial unique index prevents one verified address from being claimed by
+multiple profiles.
+
+### Sorting, filtering, and overlap logic
+
+Dates use `YYYY-MM-DD`, and times use 24-hour `HH:mm`; their string ordering
+matches chronological ordering for these normalized formats. The home screen
+copies the task array before sorting so it does not mutate React state.
+
+For a task interval `[start, end)`, an overlap exists when:
+
+```text
+newStart < otherEnd AND newEnd > otherStart
+```
+
+This half-open interval rule treats a task ending at 10:00 and another starting
+at 10:00 as adjacent, not overlapping. The check ignores the task currently
+being edited and completed tasks. It is a helpful UI warning, not a database
+constraint, because intentional overlaps are allowed.
+
+Today and Upcoming intentionally exclude completed tasks. Completed tasks
+have a separate view; All includes every task.
+
+### Error handling and user feedback
+
+Database handlers return success/failure and set an app-level error on
+failure. Forms display an error instead of navigating away when a save fails.
+The list uses status feedback for completion and deletion. Deletion requires
+confirmation because it is destructive. Busy state prevents repeated form
+submission during saves or auth actions.
+
+Do not say that the app has offline support: it does not. Also do not describe
+the conflict warning as a hard guarantee, since concurrent users/devices can
+make UI-only checks stale.
+
+## 6. Security story — explain this clearly
+
+### Task privacy
+
+RLS is enabled on `public.tasks`. Each read, insert, update, and delete policy
+compares the row's `user_id` with `auth.uid()`. Inserts and updates also use
+`WITH CHECK`, so a caller cannot change ownership to another user. The
+frontend includes the current user's ID when inserting, but that value is not
+the security boundary; Postgres validates it against the authenticated JWT.
+
+If asked, say: “I assume all browser requests can be inspected or modified.
+The database policy is what prevents one signed-in user from reading or
+changing another user's tasks.”
+
+### Public and private keys
+
+`VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` are frontend configuration.
+The public/anon key is expected to be visible to users; it is not an
+authorization mechanism. RLS protects data. The Supabase service-role key,
+Resend API key, and recovery-code pepper are server-only Edge Function
+secrets. Never put them in `VITE_` variables or commit them.
+
+### Secondary recovery email
+
+1. A signed-in caller invokes `manage-recovery-email`.
+2. The function validates the caller's JWT with Supabase Auth before doing
+   privileged work.
+3. It normalizes and validates the submitted address, checks that a different
+   user has not already verified it, and starts a database challenge.
+4. A cryptographically generated six-digit code is HMAC-SHA-256 hashed with
+   the user ID and a server-only pepper before storage.
+5. The code expires after 10 minutes. The database RPC enforces a one-minute
+   resend interval and limits attempts to five.
+6. The user submits the code. A row lock and database function validate and
+   consume the challenge atomically; only then is the recovery email marked
+   verified.
+
+The challenge database table and RPC functions are not available to
+anonymous/authenticated clients; only trusted server-side operations receive
+the necessary grants.
+
+### Forgotten login-email recovery
+
+The public `recover-account` function returns the same user-facing message
+whether or not the address maps to a verified account, reducing account
+enumeration. It HMAC-hashes the normalized recovery address for a one-minute
+database cooldown, then, for a verified match, asks Supabase Auth to generate
+a recovery link and sends it to the secondary address through Resend. The
+link returns to `/reset-password`, where Supabase Auth validates the recovery
+session and the user sets a new password.
+
+Be balanced: a generic response helps, but production-grade anti-abuse also
+requires monitoring, provider-level protections, and careful attention to
+timing and email-delivery behavior. Rate limiting here is a basic safeguard,
+not a complete abuse-prevention system.
+
+### CORS and endpoints
+
+The Edge Functions handle `OPTIONS` preflight and only accept `POST` for
+their actions. `manage-recovery-email` requires an authorization header and
+validates the user. `recover-account` is intentionally unauthenticated so a
+locked-out user can request recovery. CORS being permissive does not replace
+authentication or authorization; browsers are not the trust boundary.
+
+## 7. Interview questions and strong answer outlines
+
+### “Walk me through what happens when someone adds a task.”
+
+The router renders `ScheduleTask` at `/schedule`. The controlled inputs hold
+the date, times, and description. On submit, the component trims and validates
+the description and confirms that end time follows start time. It calls the
+`onAddTask` handler from `App.jsx`. That handler inserts a row with the
+current user's ID, asks Supabase to return the inserted columns, maps
+snake_case database fields into the component shape, and appends the saved
+task to React state. On success the form navigates home with a success notice;
+on failure it stays on the form and shows an error.
+
+### “Why Supabase instead of your own API?”
+
+For this app's scope, Supabase provides managed authentication, Postgres, and
+row-level security without requiring me to maintain a custom API server. The
+client can issue ordinary data requests directly because authorization is
+enforced in Postgres. Privileged account-recovery operations are kept in Edge
+Functions. If the product needed complex domain workflows or multiple
+integrations, I would consider a dedicated API layer.
+
+### “How do you prevent users from accessing another user's tasks?”
+
+The task table has RLS policies for every CRUD operation. Each policy checks
+the authenticated JWT identity against `tasks.user_id`; inserts and updates
+also validate the resulting row. Client-side route checks are not security.
+I would verify this with tests using two separate authenticated users and
+attempt cross-user select, update, and delete operations.
+
+### “Why keep a local tasks import?”
+
+An earlier version stored tasks in localStorage. The import path helps users
+keep those tasks when moving to the account-backed version. It validates the
+basic legacy shape, shows the count, requires an explicit user action, and
+only removes the local source after the database confirms success. A next
+iteration could add deduplication and more comprehensive validation for
+malformed legacy records.
+
+### “What is the tradeoff in allowing overlapping tasks?”
+
+The UI surfaces conflicts without blocking the user, because overlap can be
+intentional. Since it is not a hard invariant, the warning is computed
+client-side and can become stale if data changes elsewhere. If overlaps had
+to be prohibited, I would enforce the rule transactionally in Postgres (for
+example with an exclusion constraint/range model), not rely on a frontend
+check.
+
+### “What happens if the network request fails?”
+
+The Supabase handler reports the failure, the UI shows an error, and the
+form does not navigate as if the save succeeded. For task mutations, local
+state is updated only after the server confirms success. There is no offline
+queue or automatic retry at present.
+
+### “Why do you need both client and database validation?”
+
+Client validation gives immediate, understandable feedback. Database
+constraints protect data integrity regardless of how a request is made. For
+example, the UI checks task end time, and the SQL constraint independently
+requires `end_time > start_time`.
+
+### “How does password recovery work?”
+
+If a user knows their login address, Supabase Auth sends the normal password
+reset email. The callback detection in `App.jsx` recognizes the recovery URL
+or event and displays the password-setting form. If a user forgot the login
+address, they can instead use a previously verified secondary email; the Edge
+Function generates and emails an Auth recovery link without revealing account
+existence in the page response.
+
+### “What would you improve next?”
+
+Prioritize based on requirements, but reasonable next steps are:
+
+- Add automated component and integration tests for auth states, task CRUD,
+  filters, validation, and failed requests.
+- Add database integration tests proving RLS isolation with two users.
+- Add a dedicated task data layer and typed task model if the app grows.
+- Improve recovery anti-abuse monitoring and add operational alerting.
+- Add pagination if users can accumulate very large task lists.
+- Add explicit request cancellation or stale-response protection consistently
+  across async operations.
+- Consider stronger user-facing date/time formatting and time-zone behavior
+  if schedules span regions or daylight-saving transitions.
+
+Do not promise these are already implemented.
+
+## 8. Limitations worth owning
+
+- No automated test files are currently present in `src`; do not claim a
+  comprehensive test suite.
+- The overlap warning is client-side and intentionally non-blocking.
+- The app currently loads the user's full task list rather than paginating.
+- The recovery flow depends on correct Supabase Auth settings, deployed Edge
+  Functions, configured secrets, and a verified Resend sender domain.
+- The product is a personal planner, not a shared/team calendar.
+- Static hosting must rewrite app routes to `index.html`; Supabase redirect
+  allowlists must include the deployed origin and reset path.
+- A production deployment should use HTTPS, secure secret management, a
+  configured budget/usage alert, and appropriate logging/monitoring.
+
+Acknowledging a limitation and explaining how you would address it is better
+than implying the app already solves it.
+
+## 9. Suggested demo flow
+
+1. Sign in and point out that the schedule is per-account.
+2. Show All, Today, Upcoming, and Completed, including the counts.
+3. Create a task and demonstrate an invalid end-before-start attempt.
+4. Create or edit an overlapping task and explain why the warning allows an
+   intentional overlap.
+5. Mark a task complete and show it move out of Today/Upcoming and into
+   Completed; reopen it.
+6. Edit and delete a task, noting the confirmation and feedback behavior.
+7. Open Account and explain optional recovery-email verification. Do not
+   send real emails during an interview unless the environment is configured.
+8. Open the migration and point out RLS and database constraints.
+
+If the live Supabase configuration is unavailable, present screenshots or
+walk through code and architecture rather than pretending the live service
+works.
+
+## 10. Practical preparation checklist
+
+- Be able to explain every table and why each security boundary exists.
+- Practice the add-task data flow from form to database and back to state.
+- Know the difference between the public anon key and service-role key.
+- Explain what RLS does and how you would test it with two users.
+- Explain the overlap formula and why it is only a warning.
+- Demonstrate the full happy path and one failure path.
+- Be ready to discuss the empty test suite honestly and propose concrete
+  automated coverage.
+- Know the deployment checklist: build output, SPA route fallback, frontend
+  environment variables, Auth redirect allowlist, Edge Function deployment,
+  server secrets, and email sender setup.
+- Use “I implemented” only for work you personally did; clearly identify any
+  framework or managed-service behavior that Supabase provides.
+
+## 11. Useful commands
+
+Run from the `task-traker` project directory:
+
+```sh
+npm run lint
+npm run build
+npm run dev
+```
+
+For local Supabase deployment setup, follow the project README and apply the
+database migration before deploying the Edge Functions. Keep `.env.local`,
+service-role credentials, Resend credentials, and the recovery pepper private.

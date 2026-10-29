@@ -1,31 +1,12 @@
+// Coordinates authentication, routes, and the task-data hook for the app screens.
 import { useEffect, useState } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import AuthScreen from './components/AuthScreen'
 import Home from './components/Home'
 import ScheduleTask from './components/ScheduleTask'
+import useTaskData from './hooks/useTaskData'
 import { supabase, supabaseConfigError } from './lib/supabase'
 import './App.css'
-
-const LEGACY_STORAGE_KEY = 'task-tracker-tasks'
-
-// Keep the old browser-only task format separate from authenticated database rows.
-const isTask = (task) =>
-  task !== null &&
-  typeof task === 'object' &&
-  typeof task.date === 'string' &&
-  typeof task.startTime === 'string' &&
-  typeof task.endTime === 'string' &&
-  typeof task.description === 'string'
-
-// Convert Postgres column names and time values into the shape used by React components.
-const mapTask = (row) => ({
-  id: row.id,
-  date: row.date,
-  startTime: row.start_time.slice(0, 5),
-  endTime: row.end_time.slice(0, 5),
-  description: row.description,
-  completed: row.completed,
-})
 
 const AppContent = () => {
   const [session, setSession] = useState(null)
@@ -36,28 +17,18 @@ const AppContent = () => {
     new URLSearchParams(window.location.search).get('type') === 'recovery'
   )
   const [accountOpen, setAccountOpen] = useState(false)
-  const [tasks, setTasks] = useState([])
-  const [loadedUserId, setLoadedUserId] = useState(null)
   const [appError, setAppError] = useState('')
-  const [legacyTasks, setLegacyTasks] = useState([])
 
   useEffect(() => {
     if (!supabase) return undefined
 
     let active = true
-    // Supabase owns the session; clear cached tasks whenever the active identity changes.
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!active) return
       setSession(nextSession)
       setAuthReady(true)
-      if (event === 'SIGNED_IN' || event === 'SIGNED_OUT' || event === 'INITIAL_SESSION') {
-        setTasks([])
-        setLoadedUserId(null)
-      }
       if (event === 'SIGNED_IN') setAppError('')
-      if (event === 'PASSWORD_RECOVERY') {
-        setRecoveryMode(true)
-      }
+      if (event === 'PASSWORD_RECOVERY') setRecoveryMode(true)
     })
 
     supabase.auth.getSession().then(({ data, error }) => {
@@ -74,137 +45,7 @@ const AppContent = () => {
   }, [])
 
   const userId = session?.user.id
-  const taskLoading = Boolean(userId && loadedUserId !== userId)
-  useEffect(() => {
-    if (!userId || !supabase) return undefined
-
-    let active = true
-    // RLS scopes this request to the current user; the userId dependency prevents showing a prior user's tasks.
-    supabase
-      .from('tasks')
-      .select('id, date, start_time, end_time, description, completed')
-      .order('date')
-      .order('start_time')
-      .then(({ data, error }) => {
-        if (!active) return
-        if (error) {
-          console.error('Unable to load account tasks.', error)
-          setAppError(`Could not load your tasks: ${error.message}`)
-          setTasks([])
-        } else {
-          setTasks(data.map(mapTask))
-          setAppError('')
-        }
-
-        try {
-          const saved = window.localStorage.getItem(LEGACY_STORAGE_KEY)
-          const parsed = saved ? JSON.parse(saved) : []
-          setLegacyTasks(Array.isArray(parsed) && parsed.every(isTask) ? parsed : [])
-        } catch (error) {
-          console.error('Unable to read tasks saved in this browser.', error)
-          setAppError('Tasks saved in this browser could not be read for import.')
-        }
-        setLoadedUserId(userId)
-      })
-
-    return () => {
-      active = false
-    }
-  }, [userId])
-
-  const handleAddTask = async (task) => {
-    const { data, error } = await supabase
-      .from('tasks')
-      .insert({
-        user_id: session.user.id,
-        date: task.date,
-        start_time: task.startTime,
-        end_time: task.endTime,
-        description: task.description,
-      })
-      .select('id, date, start_time, end_time, description, completed')
-      .single()
-
-    if (error) {
-      console.error('Unable to add task.', error)
-      setAppError(`Could not save task: ${error.message}`)
-      return false
-    }
-    setTasks((currentTasks) => [...currentTasks, mapTask(data)])
-    setAppError('')
-    return true
-  }
-
-  const handleUpdateTask = async (id, updatedTask) => {
-    const changes = {}
-    if (updatedTask.date !== undefined) changes.date = updatedTask.date
-    if (updatedTask.startTime !== undefined) changes.start_time = updatedTask.startTime
-    if (updatedTask.endTime !== undefined) changes.end_time = updatedTask.endTime
-    if (updatedTask.description !== undefined) changes.description = updatedTask.description
-    if (updatedTask.completed !== undefined) changes.completed = updatedTask.completed
-
-    const { data, error } = await supabase
-      .from('tasks')
-      .update(changes)
-      .eq('id', id)
-      .select('id, date, start_time, end_time, description, completed')
-      .single()
-    if (error) {
-      console.error('Unable to update task.', error)
-      setAppError(`Could not update task: ${error.message}`)
-      return false
-    }
-    setTasks((currentTasks) =>
-      currentTasks.map((task) => task.id === id ? mapTask(data) : task)
-    )
-    setAppError('')
-    return true
-  }
-
-  const handleDeleteTask = async (id) => {
-    const { error } = await supabase
-      .from('tasks')
-      .delete()
-      .eq('id', id)
-    if (error) {
-      console.error('Unable to delete task.', error)
-      setAppError(`Could not delete task: ${error.message}`)
-      return false
-    }
-    setTasks((currentTasks) => currentTasks.filter((task) => task.id !== id))
-    setAppError('')
-    return true
-  }
-
-  const handleImportLegacyTasks = async () => {
-    const rows = legacyTasks.map((task) => ({
-      user_id: session.user.id,
-      date: task.date,
-      start_time: task.startTime,
-      end_time: task.endTime,
-      description: task.description,
-      completed: task.completed === true,
-    }))
-    const { data, error } = await supabase
-      .from('tasks')
-      .insert(rows)
-      .select('id, date, start_time, end_time, description, completed')
-
-    if (error) {
-      console.error('Unable to import browser tasks.', error)
-      setAppError(`Could not import saved tasks: ${error.message}`)
-      return
-    }
-    setTasks((currentTasks) => [...currentTasks, ...data.map(mapTask)])
-    try {
-      // Remove the old copy only after the database confirms the import succeeded.
-      window.localStorage.removeItem(LEGACY_STORAGE_KEY)
-    } catch (storageError) {
-      console.error('Imported tasks but could not remove the browser copy.', storageError)
-    }
-    setLegacyTasks([])
-    setAppError('')
-  }
+  const taskData = useTaskData(userId)
 
   const handleLogout = async () => {
     const { error } = await supabase.auth.signOut()
@@ -214,8 +55,6 @@ const AppContent = () => {
       return error.message
     }
     setSession(null)
-    setTasks([])
-    setLoadedUserId(null)
     setAccountOpen(false)
     setRecoveryMode(false)
     setAppError('')
@@ -259,8 +98,10 @@ const AppContent = () => {
 
   return (
     <>
-      {appError && <div className="storage-notice" role="alert">{appError}</div>}
-      {taskLoading ? (
+      {(appError || taskData.error) && (
+        <div className="storage-notice" role="alert">{appError || taskData.error}</div>
+      )}
+      {taskData.isLoading ? (
         <main className="auth-page"><p>Loading your tasks…</p></main>
       ) : (
         <Routes>
@@ -268,14 +109,16 @@ const AppContent = () => {
             path="/"
             element={
               <Home
-                tasks={tasks}
-                onDeleteTask={handleDeleteTask}
-                onUpdateTask={handleUpdateTask}
+                tasks={taskData.tasks}
+                onDeleteTask={taskData.removeTask}
+                onUpdateTask={taskData.updateTask}
+                reviews={taskData.reviews}
+                onSaveReview={taskData.saveReview}
                 userEmail={session.user.email}
                 onAccount={() => setAccountOpen(true)}
                 onLogout={handleLogout}
-                legacyTaskCount={legacyTasks.length}
-                onImportLegacyTasks={handleImportLegacyTasks}
+                legacyTaskCount={taskData.legacyTasks.length}
+                onImportLegacyTasks={taskData.importLegacyTasks}
               />
             }
           />
@@ -283,9 +126,9 @@ const AppContent = () => {
             path="/schedule"
             element={
               <ScheduleTask
-                tasks={tasks}
-                onAddTask={handleAddTask}
-                onUpdateTask={handleUpdateTask}
+                tasks={taskData.tasks}
+                onAddTask={taskData.addTask}
+                onUpdateTask={taskData.updateTask}
               />
             }
           />
@@ -293,9 +136,9 @@ const AppContent = () => {
             path="/schedule/:taskId"
             element={
               <ScheduleTask
-                tasks={tasks}
-                onAddTask={handleAddTask}
-                onUpdateTask={handleUpdateTask}
+                tasks={taskData.tasks}
+                onAddTask={taskData.addTask}
+                onUpdateTask={taskData.updateTask}
               />
             }
           />

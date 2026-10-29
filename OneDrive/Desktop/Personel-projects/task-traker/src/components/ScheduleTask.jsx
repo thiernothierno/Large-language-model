@@ -1,3 +1,4 @@
+// Provides the form for creating or editing a scheduled task.
 import { useEffect, useState } from 'react'
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
 
@@ -14,12 +15,21 @@ const ScheduleTask = ({ tasks, onAddTask, onUpdateTask }) => {
   const { taskId } = useParams()
   const task = tasks.find((currentTask) => String(currentTask.id) === taskId)
   const [today] = useState(() => new Date())
+  const [todayValue, setTodayValue] = useState(() => toDateValue(new Date()))
   const [dates, setDates] = useState(() => task?.date ?? toDateValue(today))
   const [startTime, setStartTime] = useState(() => task?.startTime ?? '09:00')
   const [endTime, setEndTime] = useState(() => task?.endTime ?? '10:00')
   const [description, setDescription] = useState(() => task?.description ?? '')
   const [timeError, setTimeError] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      setTodayValue(toDateValue(new Date()))
+    }, 60_000)
+
+    return () => window.clearInterval(intervalId)
+  }, [])
 
   useEffect(() => {
     const nextDates = task?.date ?? toDateValue(today)
@@ -48,6 +58,21 @@ const ScheduleTask = ({ tasks, onAddTask, onUpdateTask }) => {
     return <Navigate to="/" replace />
   }
 
+  if (task && task.date < todayValue) {
+    return (
+      <div className="schedule-page">
+        <Link className="back-link" to="/">← Back to your schedule</Link>
+        <section className="schedule-card">
+          <p className="eyebrow">TASK SCHEDULE LOCKED</p>
+          <h1>This task is in the past</h1>
+          <p className="schedule-intro">
+            Its date, time, and description can no longer be changed. You can still update its outcome or reflection from your schedule.
+          </p>
+        </section>
+      </div>
+    )
+  }
+
   const handleDescription = (event) => {
     setDescription(event.target.value)
   }
@@ -65,6 +90,11 @@ const ScheduleTask = ({ tasks, onAddTask, onUpdateTask }) => {
   const handleSubmit = async (event) => {
     event.preventDefault()
     setTimeError('')
+
+    if (task?.date < toDateValue(new Date())) {
+      setTimeError('Past task schedules can no longer be changed.')
+      return
+    }
 
     const cleanedDescription = description.trim()
     if (!cleanedDescription) {
@@ -123,6 +153,7 @@ const ScheduleTask = ({ tasks, onAddTask, onUpdateTask }) => {
               type="date"
               aria-label="Task date"
               required
+              min={todayValue}
               value={dates}
               onChange={handleDate}
             />

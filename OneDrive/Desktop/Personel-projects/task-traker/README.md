@@ -6,10 +6,12 @@ Task Tracker is a responsive web app for planning and managing personal tasks. U
 
 - **Email and password accounts:** Sign up, confirm the login email, sign in, and log out using Supabase Auth.
 - **Private task lists:** Tasks are stored in Supabase Postgres. Row-level security (RLS) policies restrict each signed-in user to their own tasks.
-- **Create and edit tasks:** Set a task description, any calendar date, and start/end times in 15-minute increments.
+- **Create and edit tasks:** Set a task description, a date today or later, and start/end times in 15-minute increments. A task's schedule becomes read-only after its date passes, though its outcome and reflection can still be updated.
 - **Schedule conflict warnings:** The form identifies time overlaps with other unfinished tasks on the same date. Overlaps are warnings, not blockers, so intentional overlaps can still be saved.
 - **Completion tracking:** Mark a task complete or reopen it. Completion status is saved with the task.
-- **Schedule views:** Filter by **All**, **Today**, **Upcoming**, or **Completed**. Tasks are sorted by date and start time.
+- **Outcome and reflection tracking:** Record due tasks as missed or skipped, then optionally note why. Future tasks are never counted as unfinished in weekly results.
+- **Weekly review:** Compare due-task completion rates and patterns by day or reason, expand daily summaries for more detail, then save one small adjustment for the week ahead.
+- **Schedule views:** Browse one Monday–Sunday week at a time, collapse or expand tasks by day, and filter that week by **All**, **Today**, **Upcoming**, or **Completed**. Tasks are sorted by date and start time.
 - **Safer task management:** Deleting a task requires confirmation. The app shows a status message after successful changes and an error if a request fails.
 - **Password recovery:** Request a reset link at the login email. The link returns to the app so the user can set a new password.
 - **Forgotten login email recovery:** Signed-in users can add and verify a second email address in **Account** settings. If they later forget their login email, they can request recovery instructions at that verified address.
@@ -88,12 +90,13 @@ In the Supabase Dashboard for the same project used in `.env.local`:
 
 ### 2. Create the database tables and policies
 
-The migration at [`supabase/migrations/20261026120000_user_tasks_and_recovery.sql`](./supabase/migrations/20261026120000_user_tasks_and_recovery.sql) creates:
+The migrations in [`supabase/migrations/`](./supabase/migrations/) create:
 
-- `public.tasks` for task data.
+- `public.tasks` for task data, outcomes, completion timestamps, and optional reflections.
+- `public.weekly_reviews` for per-user weekly adjustments.
 - `public.profiles` for verified recovery email addresses.
 - Private supporting tables and database functions for recovery challenges and rate limiting.
-- RLS policies that scope task reads and writes to the authenticated user's ID.
+- RLS policies that scope task and weekly review reads and writes to the authenticated user's ID.
 - A trigger that creates a profile row when Supabase creates a new user.
 
 Apply migrations with the Supabase CLI:
@@ -104,9 +107,9 @@ supabase link --project-ref YOUR_PROJECT_REF
 supabase db push
 ```
 
-Alternatively, for a first-time setup, open **SQL Editor** in the Supabase Dashboard, create a new SQL query, paste the full migration file contents, and run it. The migration creates database objects; it is normal for it to report success without returning any rows.
+Alternatively, open **SQL Editor** in the Supabase Dashboard, create a new SQL query, and run the migration files in timestamp order, one at a time. The migrations create database objects; it is normal for them to report success without returning any rows.
 
-Use **one** method for a given setup: either apply the migration with the CLI or run its SQL in the Dashboard. Avoid running the same `CREATE TABLE` migration twice; it is not intended to be rerun after the objects already exist.
+Use **one** method for a given setup: either apply migrations with the CLI or run them in the Dashboard. Do not rerun migrations that have already been applied.
 
 ### 3. Set up account recovery email delivery
 
@@ -152,6 +155,8 @@ Choose **Add a task**, then enter a date, start time, end time, and description.
 - **Completed** shows completed tasks.
 
 Tasks are ordered by date, then start time. Use the checkbox to mark a task complete or reopen it. **Edit** changes its details. **Delete** asks for confirmation before removing it. Changes are saved to the signed-in user's Supabase account.
+
+For tasks scheduled today or earlier, choose **Review outcome** to mark it missed or skipped and optionally record a reason and note. Outcomes are user-entered; the app does not automatically mark overdue tasks as missed. The **Weekly review** summarizes only tasks from the selected week whose dates are today or earlier, compares completion by day and reason, and lets you save one adjustment for that week.
 
 ### Recover an account
 
