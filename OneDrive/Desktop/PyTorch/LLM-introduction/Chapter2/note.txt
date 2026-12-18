@@ -1,0 +1,22 @@
+
+Why Token Embeddings Are Added to Positional Embeddings in LLMs
+In Transformer-based LLMs, token embeddings and positional embeddings are combined by addition because 
+this design simultaneously encodes what each token is and where it appears in the sequence, 
+while keeping the model’s hidden dimension fixed 
+
+
+1. What each embedding does
+
+Token embeddings: Learned vectors from a lookup table that capture the semantic and syntactic meaning of each token. 
+
+
+Positional embeddings: Vectors that encode the position of each token in the sequence.
+
+
+
+2. Why both are needed
+Self‑attention in Transformers is permutation‑equivariant: 
+if you shuffle the order of tokens, the attention computation produces the same results for each position 
+
+This means the model would treat “dog bites man” and “man bites dog” identically if only token embeddings were used.
+ Adding positional embeddings breaks this symmetry so the model can distinguish order
